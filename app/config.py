@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     ALPACA_SECRET_KEY: str = ""
     ALPACA_BASE_URL: str = ""
 
+    # Cloud Scheduler authentication
+    # When set, POST /api/v1/auto-trading/run requires
+    # "Authorization: Bearer <value>" matching this secret.
+    # Leave empty to disable auth enforcement (development only).
+    SCHEDULER_SECRET: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:
