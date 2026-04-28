@@ -1,6 +1,8 @@
 from app.db.base import Base, get_db, init_db
 from app.db.models import (
     AISignal,
+    AutoTradeLog,
+    AutoTradeSettings,
     GuardrailConfig,
     GuardrailLog,
     Portfolio,
@@ -11,6 +13,8 @@ from app.db.models import (
 
 __all__ = [
     "AISignal",
+    "AutoTradeLog",
+    "AutoTradeSettings",
     "Base",
     "GuardrailConfig",
     "GuardrailLog",
