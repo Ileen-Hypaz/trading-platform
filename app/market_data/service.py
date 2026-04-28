@@ -1,17 +1,23 @@
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Awaitable
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import redis.asyncio as aioredis
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.models.market_snapshot import MarketSnapshot
 from app.market_data.alpha_vantage import AlphaVantageClient
 from app.market_data.finnhub import FinnhubClient
 from app.market_data.schemas import (
     BollingerBandValue,
     IndicatorValue,
+    LatestIndicatorSnapshot,
     MACDValue,
+    MarketSnapshotOut,
     NewsItem,
     NewsResponse,
     OHLCVBar,
@@ -19,6 +25,7 @@ from app.market_data.schemas import (
     Quote,
     SearchResponse,
     SearchResult,
+    SentimentSummary,
     TechnicalIndicators,
 )
 
@@ -45,6 +52,13 @@ def _parse_av_timestamp(ts: str) -> int:
         return int(datetime.strptime(ts[:15], "%Y%m%dT%H%M%S").timestamp())
     except ValueError:
         return 0
+
+
+def _decimal_or_none(value: float | None) -> Decimal | None:
+    """Convert a Python float to Decimal for database persistence, preserving None."""
+    if value is None:
+        return None
+    return Decimal(str(value))
 
 
 class MarketDataService:
@@ -205,13 +219,7 @@ class MarketDataService:
             raw = await self._av.get_news(symbol)
             feeds: list[dict[str, Any]] = raw.get("feed", [])
             items = [
-                NewsItem(
-                    headline=item.get("title", ""),
-                    summary=item.get("summary", ""),
-                    source=item.get("source", ""),
-                    url=item.get("url", ""),
-                    published_at=_parse_av_timestamp(item.get("time_published", "")),
-                )
+                self._build_news_item(symbol, item)
                 for item in feeds[:20]
             ]
             return NewsResponse(symbol=symbol.upper(), items=items)
@@ -222,7 +230,7 @@ class MarketDataService:
                 exc,
             )
 
-        # Finnhub fallback.
+        # Finnhub fallback — no sentiment scores available from this source.
         try:
             fh_items = await self._fh.get_news(symbol)
             items = [
@@ -232,6 +240,8 @@ class MarketDataService:
                     source=item.get("source", ""),
                     url=item.get("url", ""),
                     published_at=int(item.get("datetime", 0)),
+                    sentiment_score=None,
+                    sentiment_label=None,
                 )
                 for item in fh_items[:20]
             ]
@@ -239,3 +249,188 @@ class MarketDataService:
         except Exception as exc:
             logger.error("Finnhub news also failed for %s: %s", symbol, exc)
             return NewsResponse(symbol=symbol.upper(), items=[])
+
+    # ------------------------------------------------------------------
+    # Market snapshot aggregation (indicators + sentiment → DB)
+    # ------------------------------------------------------------------
+
+    async def get_market_snapshot(
+        self, symbol: str, db: AsyncSession
+    ) -> MarketSnapshotOut:
+        """Build an aggregated market snapshot, persist it, and return it.
+
+        Concurrently fetches the live quote, all technical indicators, and
+        news with sentiment.  Scalar latest-values are extracted from each
+        indicator series and a relevance-weighted average sentiment score is
+        computed from the Alpha Vantage ``ticker_sentiment`` data (falls back
+        to a simple mean when relevance scores are unavailable).  The result is
+        written to the ``market_snapshots`` table so that the AI engine can
+        replay historical context and avoid re-fetching on every signal run.
+        """
+        sym = symbol.upper()
+
+        quote, indicators, news_resp = await asyncio.gather(
+            self.get_quote(sym),
+            self.get_indicators(sym),
+            self.get_news(sym),
+        )
+
+        # Extract the most recent scalar value from each indicator series.
+        sma_20 = indicators.sma_20[-1].value if indicators.sma_20 else None
+        ema_20 = indicators.ema_20[-1].value if indicators.ema_20 else None
+        rsi_14 = indicators.rsi_14[-1].value if indicators.rsi_14 else None
+
+        if indicators.macd:
+            last_macd = indicators.macd[-1]
+            macd_value: float | None = last_macd.macd
+            macd_signal: float | None = last_macd.signal
+            macd_histogram: float | None = last_macd.histogram
+        else:
+            macd_value = macd_signal = macd_histogram = None
+
+        if indicators.bbands:
+            last_bb = indicators.bbands[-1]
+            bb_upper: float | None = last_bb.upper
+            bb_middle: float | None = last_bb.middle
+            bb_lower: float | None = last_bb.lower
+        else:
+            bb_upper = bb_middle = bb_lower = None
+
+        # Compute relevance-weighted (or simple) average sentiment.
+        agg_score, agg_label = self._aggregate_sentiment(news_resp.items)
+
+        # Persist to DB.
+        snapshot = MarketSnapshot(
+            symbol=sym,
+            price=Decimal(str(quote.price)),
+            sma_20=_decimal_or_none(sma_20),
+            ema_20=_decimal_or_none(ema_20),
+            rsi_14=_decimal_or_none(rsi_14),
+            macd_value=_decimal_or_none(macd_value),
+            macd_signal=_decimal_or_none(macd_signal),
+            macd_histogram=_decimal_or_none(macd_histogram),
+            bb_upper=_decimal_or_none(bb_upper),
+            bb_middle=_decimal_or_none(bb_middle),
+            bb_lower=_decimal_or_none(bb_lower),
+            sentiment_score=_decimal_or_none(round(agg_score, 4)) if agg_score is not None else None,
+            sentiment_label=agg_label,
+            news_count=len(news_resp.items),
+            raw_indicators=indicators.model_dump(),
+            raw_news={"items": [item.model_dump() for item in news_resp.items]},
+        )
+        db.add(snapshot)
+        await db.commit()
+        await db.refresh(snapshot)
+
+        return MarketSnapshotOut(
+            id=snapshot.id,
+            symbol=sym,
+            captured_at=snapshot.captured_at,
+            price=quote.price,
+            indicators=LatestIndicatorSnapshot(
+                sma_20=sma_20,
+                ema_20=ema_20,
+                rsi_14=rsi_14,
+                macd_value=macd_value,
+                macd_signal=macd_signal,
+                macd_histogram=macd_histogram,
+                bb_upper=bb_upper,
+                bb_middle=bb_middle,
+                bb_lower=bb_lower,
+            ),
+            sentiment=SentimentSummary(
+                score=agg_score,
+                label=agg_label,
+                news_count=len(news_resp.items),
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _build_news_item(symbol: str, item: dict[str, Any]) -> NewsItem:
+        """Extract a NewsItem from an Alpha Vantage feed entry.
+
+        Searches ``ticker_sentiment`` for the specific symbol and attaches the
+        ticker-level sentiment score and label when present.
+        """
+        ticker_sentiments: list[dict[str, Any]] = item.get("ticker_sentiment", [])
+        ts_entry = next(
+            (
+                t
+                for t in ticker_sentiments
+                if t.get("ticker", "").upper() == symbol.upper()
+            ),
+            None,
+        )
+
+        sentiment_score: float | None = None
+        sentiment_label: str | None = None
+        relevance_score: float | None = None
+        if ts_entry:
+            try:
+                sentiment_score = float(ts_entry.get("ticker_sentiment_score", 0))
+                sentiment_label = ts_entry.get("ticker_sentiment_label") or None
+                relevance_score = float(ts_entry.get("relevance_score", 1.0))
+            except (ValueError, TypeError):
+                pass
+
+        return NewsItem(
+            headline=item.get("title", ""),
+            summary=item.get("summary", ""),
+            source=item.get("source", ""),
+            url=item.get("url", ""),
+            published_at=_parse_av_timestamp(item.get("time_published", "")),
+            sentiment_score=sentiment_score,
+            sentiment_label=sentiment_label,
+            relevance_score=relevance_score,
+        )
+
+    @staticmethod
+    def _aggregate_sentiment(
+        items: list[NewsItem],
+    ) -> tuple[float | None, str | None]:
+        """Compute a relevance-weighted average sentiment score from news items.
+
+        When ``relevance_score`` is available (Alpha Vantage items), each
+        article's sentiment score is weighted by how relevant the article is to
+        the specific ticker (0.0–1.0 from AV).  Falls back to a simple
+        arithmetic mean when no weights are present (e.g. Finnhub fallback).
+
+        Returns ``(score, label)`` where *score* is in [-1.0, 1.0] and *label*
+        is the most frequently occurring sentiment label.  Both are ``None``
+        when no scored items exist.
+        """
+        scored = [item for item in items if item.sentiment_score is not None]
+        if not scored:
+            return None, None
+
+        # Prefer relevance-weighted average; fall back to simple mean when
+        # relevance scores are absent (all None, i.e. Finnhub source).
+        total_weight = sum(
+            item.relevance_score
+            for item in scored
+            if item.relevance_score is not None
+        )
+        if total_weight > 0:
+            weighted_sum = sum(
+                item.sentiment_score * item.relevance_score  # type: ignore[operator]
+                for item in scored
+                if item.sentiment_score is not None and item.relevance_score is not None
+            )
+            avg_score = weighted_sum / total_weight
+        else:
+            avg_score = sum(  # type: ignore[assignment]
+                item.sentiment_score for item in scored if item.sentiment_score is not None
+            ) / len(scored)
+
+        label_counts: Counter[str] = Counter(
+            item.sentiment_label
+            for item in scored
+            if item.sentiment_label
+        )
+        most_common_label = label_counts.most_common(1)[0][0] if label_counts else None
+
+        return avg_score, most_common_label

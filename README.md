@@ -66,6 +66,40 @@ docker build -t trading-backend .
 docker run --env-file .env -p 8080:8080 trading-backend
 ```
 
+## API Endpoints
+
+All routes are prefixed with `/api/v1` unless noted.
+
+### Market Data (`/market`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/market/search?q=` | Symbol typeahead search |
+| `GET` | `/market/quote/{symbol}` | Real-time quote |
+| `GET` | `/market/history/{symbol}` | OHLCV bars (interval/outputsize params) |
+| `GET` | `/market/indicators/{symbol}` | SMA-20, EMA-20, RSI-14, MACD, Bollinger Bands |
+| `GET` | `/market/news/{symbol}` | News + sentiment (Alpha Vantage → Finnhub fallback) |
+| `GET` | `/market/snapshot/{symbol}` | Build & persist aggregated indicator+sentiment snapshot |
+
+### Watchlist (`/watchlist`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/watchlist` | List all tracked symbols |
+| `POST` | `/watchlist` | Add a symbol (body: `{symbol, name?, notes?}`) |
+| `DELETE` | `/watchlist/{symbol}` | Remove a symbol |
+
+### Brokerage (`/brokerage`)
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/brokerage/orders` | Place a buy or sell order |
+| `GET` | `/brokerage/portfolio` | Portfolio positions with live P&L |
+| `GET` | `/brokerage/balance` | Cash balance |
+| `GET` | `/brokerage/trades` | Paginated trade history |
+
+### Health
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | Liveness probe |
+
 ## Deployment
 
 Deployments are automated via **Google Cloud Build** using `cloudbuild.yaml`.
