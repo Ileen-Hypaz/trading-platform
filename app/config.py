@@ -35,6 +35,7 @@ class Settings(BaseSettings):
 
     # Brokerage
     BROKER_TYPE: str = "paper"
+    INITIAL_CASH_BALANCE: float = 100_000.0
     ALPACA_API_KEY: str = ""
     ALPACA_SECRET_KEY: str = ""
     ALPACA_BASE_URL: str = ""
