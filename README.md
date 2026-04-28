@@ -95,6 +95,13 @@ All routes are prefixed with `/api/v1` unless noted.
 | `GET` | `/brokerage/balance` | Cash balance |
 | `GET` | `/brokerage/trades` | Paginated trade history |
 
+### Signals (`/signals`)
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/signals/generate` | Generate BUY/SELL/HOLD signals for one or more symbols (body: `{symbols: []}`) |
+| `GET` | `/signals/latest` | Latest signal for each watchlist and open-position symbol |
+| `GET` | `/signals/latest/{symbol}` | Latest signal for a single symbol (404 if none) |
+
 ### Health
 | Method | Path | Description |
 |---|---|---|
