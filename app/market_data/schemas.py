@@ -16,6 +16,9 @@ class SearchResult(BaseModel):
 
 class SearchResponse(BaseModel):
     results: list[SearchResult]
+    # True when the response was served from stale cache due to an upstream
+    # API outage.  Clients may surface this to indicate data freshness.
+    is_stale: bool = False
 
 
 class Quote(BaseModel):
@@ -29,6 +32,9 @@ class Quote(BaseModel):
     change_percent: float
     volume: int
     latest_trading_day: str
+    # True when the quote was served from stale cache due to an upstream
+    # API outage.  Clients may surface this to indicate data freshness.
+    is_stale: bool = False
 
 
 class OHLCVBar(BaseModel):
@@ -44,6 +50,7 @@ class OHLCVResponse(BaseModel):
     symbol: str
     interval: str
     bars: list[OHLCVBar]
+    is_stale: bool = False
 
 
 class IndicatorValue(BaseModel):
@@ -72,6 +79,7 @@ class TechnicalIndicators(BaseModel):
     rsi_14: list[IndicatorValue]
     macd: list[MACDValue]
     bbands: list[BollingerBandValue]
+    is_stale: bool = False
 
 
 class NewsItem(BaseModel):
@@ -91,6 +99,7 @@ class NewsItem(BaseModel):
 class NewsResponse(BaseModel):
     symbol: str
     items: list[NewsItem]
+    is_stale: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -155,3 +164,6 @@ class MarketSnapshotOut(BaseModel):
     price: float
     indicators: LatestIndicatorSnapshot
     sentiment: SentimentSummary
+    # True when any constituent data (quote, indicators, or news) was served
+    # from stale cache due to an upstream API outage.
+    is_stale: bool = False

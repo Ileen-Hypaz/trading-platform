@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     # Leave empty to disable auth enforcement (development only).
     SCHEDULER_SECRET: str = ""
 
+    # External API retry configuration
+    # Applied to Alpha Vantage, Finnhub, and Anthropic calls.
+    RETRY_MAX_ATTEMPTS: int = 3      # Total attempts (including the first call).
+    RETRY_BASE_DELAY_S: float = 1.0  # Initial backoff delay in seconds.
+    RETRY_MAX_DELAY_S: float = 60.0  # Maximum backoff delay in seconds (before jitter).
+
 
 @lru_cache
 def get_settings() -> Settings:
