@@ -8,12 +8,15 @@ from app.api.router import api_router
 from app.api.routes.health import health_router
 from app.cache.client import connect_redis, disconnect_redis
 from app.config import get_settings
+from app.http import close_http, init_http
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await connect_redis()
+    await init_http()
     yield
+    await close_http()
     await disconnect_redis()
 
 
