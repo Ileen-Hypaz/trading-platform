@@ -23,11 +23,12 @@ GET  /api/v1/auto-trading/logs
 
 from __future__ import annotations
 
+import hmac
 import logging
 from typing import Annotated
 
 import redis.asyncio as aioredis
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +42,7 @@ from app.auto_trading.schemas import (
 from app.auto_trading.service import REDIS_DAILY_LOSS_PAUSE_KEY, AutoTradingService
 from app.brokerage.paper_broker import PaperBroker
 from app.cache.client import get_redis
+from app.config import get_settings
 from app.db.base import get_db
 from app.db.models.auto_trade_log import AutoTradeLog
 from app.db.models.auto_trade_settings import AUTO_TRADE_SETTINGS_ID, AutoTradeSettings
@@ -49,6 +51,41 @@ from app.market_data.service import MarketDataService
 logger = logging.getLogger(__name__)
 
 auto_trading_router = APIRouter(prefix="/auto-trading", tags=["auto-trading"])
+
+
+def _verify_scheduler_token(
+    x_scheduler_secret: Annotated[str | None, Header()] = None,
+) -> None:
+    """Validate the Cloud Scheduler shared secret from the X-Scheduler-Secret header.
+
+    Cloud Run enforces IAM-level auth via the Google-signed OIDC token that
+    Cloud Scheduler places in the ``Authorization`` header.  This dependency
+    provides a second, application-level check using a distinct custom header
+    (``X-Scheduler-Secret``) so the two tokens never collide.
+
+    When ``SCHEDULER_SECRET`` is empty the check is skipped (development mode).
+    In production ``SCHEDULER_SECRET`` must be set and the header must carry the
+    matching value.  Comparison is constant-time (``hmac.compare_digest``) to
+    prevent timing-oracle attacks.
+    """
+    settings = get_settings()
+    if not settings.SCHEDULER_SECRET:
+        # Auth disabled — development / test mode only.
+        return
+
+    if x_scheduler_secret is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing X-Scheduler-Secret header.",
+        )
+
+    provided = x_scheduler_secret.encode()
+    expected = settings.SCHEDULER_SECRET.encode()
+    if not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid scheduler secret.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -78,6 +115,7 @@ def _get_broker(
     "/run",
     response_model=AutoTradingRunResult,
     summary="Trigger auto-trading execution pipeline (Cloud Scheduler endpoint)",
+    dependencies=[Depends(_verify_scheduler_token)],
 )
 async def run_auto_trading(
     db: Annotated[AsyncSession, Depends(get_db)],

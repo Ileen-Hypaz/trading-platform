@@ -24,6 +24,11 @@ steps:
       - '--region=${_REGION}'
       - '--platform=managed'
       - '--no-allow-unauthenticated'
+      # Inject Secret Manager secrets as environment variables.
+      # Each entry maps ENV_VAR_NAME=secret-name:version.
+      # The Cloud Build / Cloud Run service account must have
+      # roles/secretmanager.secretAccessor on each secret.
+      - '--set-secrets=ANTHROPIC_API_KEY=anthropic-api-key:latest,ALPHA_VANTAGE_API_KEY=alpha-vantage-api-key:latest,FINNHUB_API_KEY=finnhub-api-key:latest,SCHEDULER_SECRET=trading-scheduler-secret:latest'
     id: Deploy
     waitFor: ['Push']
 
