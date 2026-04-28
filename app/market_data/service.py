@@ -312,7 +312,9 @@ class MarketDataService:
             bb_upper=_decimal_or_none(bb_upper),
             bb_middle=_decimal_or_none(bb_middle),
             bb_lower=_decimal_or_none(bb_lower),
-            sentiment_score=_decimal_or_none(round(agg_score, 4)) if agg_score is not None else None,
+            sentiment_score=(
+                _decimal_or_none(round(agg_score, 4)) if agg_score is not None else None
+            ),
             sentiment_label=agg_label,
             news_count=len(news_resp.items),
             raw_indicators=indicators.model_dump(),
