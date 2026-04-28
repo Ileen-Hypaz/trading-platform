@@ -41,8 +41,8 @@ class Settings(BaseSettings):
     ALPACA_BASE_URL: str = ""
 
     # Cloud Scheduler authentication
-    # When set, POST /api/v1/auto-trading/run requires
-    # "Authorization: Bearer <value>" matching this secret.
+    # When set, POST /api/v1/auto-trading/run requires the
+    # X-Scheduler-Secret header to carry this value (constant-time comparison).
     # Leave empty to disable auth enforcement (development only).
     SCHEDULER_SECRET: str = ""
 
