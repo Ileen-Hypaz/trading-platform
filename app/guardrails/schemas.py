@@ -38,8 +38,12 @@ class PortfolioState(BaseModel):
 
     portfolio_id: uuid.UUID
     cash_balance: float
-    total_portfolio_value: float = Field(..., gt=0, description="Cash + market value of all positions")
-    start_of_day_value: float = Field(..., gt=0, description="Portfolio value at start of today's trading session")
+    total_portfolio_value: float = Field(
+        ..., gt=0, description="Cash + market value of all positions"
+    )
+    start_of_day_value: float = Field(
+        ..., gt=0, description="Portfolio value at start of today's trading session"
+    )
     open_positions: list[PositionSnapshot] = Field(default_factory=list)
 
 
@@ -90,5 +94,7 @@ class RuleConfigOut(BaseModel):
 class RuleConfigUpdate(BaseModel):
     """Request body for updating a guardrail rule.  At least one field must be provided."""
 
-    value: float | None = Field(default=None, gt=0, description="New threshold value (must be positive)")
+    value: float | None = Field(
+        default=None, gt=0, description="New threshold value (must be positive)"
+    )
     enabled: bool | None = Field(default=None, description="Enable or disable this rule")

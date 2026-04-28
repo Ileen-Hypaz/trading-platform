@@ -69,6 +69,7 @@ Copy `.env.example` to `.env` and fill in real values before running locally. Al
 | `PORT` | No | HTTP port (default `8080`) |
 | `ENV` | No | `production` or `development` |
 | `LOG_LEVEL` | No | Logging level (default `INFO`) |
+| `SERVICE_NAME` | No | Service name reported by the health endpoint (default `trading-backend`) |
 
 \* `SCHEDULER_SECRET` should always be set in production deployments. When empty the auth check is skipped (development mode only).
 

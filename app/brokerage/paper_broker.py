@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -156,7 +156,7 @@ class PaperBroker(BrokerBase):
             portfolio.cash_balance = round(float(portfolio.cash_balance) + total_amount, 4)  # type: ignore[assignment]
             await self._reduce_position(position, qty)
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         trade = Trade(
             portfolio_id=portfolio.id,
             symbol=symbol,

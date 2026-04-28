@@ -14,7 +14,7 @@ Rule names (must match guardrail_configs.rule_name in the DB):
 
 import logging
 import uuid
-from datetime import datetime, time, timezone
+from datetime import UTC, datetime, time
 from typing import Any
 
 from sqlalchemy import func, select
@@ -164,9 +164,9 @@ class GuardrailEngine:
             threshold = int(rule.value)
             # Use UTC date consistently regardless of server locale.
             today_start = datetime.combine(
-                datetime.now(timezone.utc).date(),
+                datetime.now(UTC).date(),
                 time.min,
-                tzinfo=timezone.utc,
+                tzinfo=UTC,
             )
             count_result = await self._db.execute(
                 select(func.count(Trade.id)).where(
@@ -367,7 +367,7 @@ class GuardrailEngine:
         """
         log_entry = GuardrailLog(
             rule_name=rule_name,
-            triggered_at=datetime.now(timezone.utc),
+            triggered_at=datetime.now(UTC),
             reason=reason,
             trade_id=trade_id,
             portfolio_id=portfolio_id,
