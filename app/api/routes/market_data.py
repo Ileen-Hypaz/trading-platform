@@ -3,9 +3,12 @@ from typing import Annotated
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache.client import get_redis
+from app.db.base import get_db
 from app.market_data.schemas import (
+    MarketSnapshotOut,
     NewsResponse,
     OHLCVResponse,
     Quote,
@@ -153,4 +156,34 @@ async def get_news(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"News unavailable: {exc}",
+        ) from exc
+
+
+# ------------------------------------------------------------------
+# Aggregated market snapshot (indicators + sentiment → persisted)
+# ------------------------------------------------------------------
+
+
+@market_router.get("/snapshot/{symbol}", response_model=MarketSnapshotOut)
+async def get_market_snapshot(
+    symbol: str,
+    service: Annotated[MarketDataService, Depends(_get_service)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> MarketSnapshotOut:
+    """Build and persist a fresh market snapshot for *symbol*.
+
+    Concurrently fetches the live quote, all five technical indicators, and
+    news with ticker-level sentiment.  The aggregated result is written to
+    ``market_snapshots`` for AI engine consumption and audit replay, then
+    returned immediately.
+    """
+    try:
+        return await service.get_market_snapshot(symbol.upper(), db)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Snapshot build failed for %s: %s", symbol, exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Market snapshot unavailable: {exc}",
         ) from exc

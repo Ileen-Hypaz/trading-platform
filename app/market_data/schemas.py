@@ -1,4 +1,9 @@
-from pydantic import BaseModel
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from pydantic import BaseModel, Field
 
 
 class SearchResult(BaseModel):
@@ -75,8 +80,78 @@ class NewsItem(BaseModel):
     source: str
     url: str
     published_at: int
+    # Ticker-specific sentiment extracted from Alpha Vantage NEWS_SENTIMENT feed.
+    # All three fields are None when the data source is Finnhub, which does not
+    # supply sentiment or relevance information.
+    sentiment_score: float | None = None   # ticker_sentiment_score  (-1.0 to 1.0)
+    sentiment_label: str | None = None     # ticker_sentiment_label  (e.g. "Bullish")
+    relevance_score: float | None = None   # how relevant the article is to the ticker (0.0–1.0)
 
 
 class NewsResponse(BaseModel):
     symbol: str
     items: list[NewsItem]
+
+
+# ---------------------------------------------------------------------------
+# Watchlist schemas
+# ---------------------------------------------------------------------------
+
+
+class WatchlistAdd(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=10, description="Ticker symbol to track")
+    name: str | None = Field(None, description="Optional company display name")
+    notes: str | None = Field(None, description="Optional free-text notes")
+
+
+class WatchlistItem(BaseModel):
+    id: uuid.UUID
+    symbol: str
+    name: str | None
+    notes: str | None
+    added_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class WatchlistListResponse(BaseModel):
+    items: list[WatchlistItem]
+    total: int
+
+
+# ---------------------------------------------------------------------------
+# Market snapshot schemas (aggregated indicators + sentiment for AI engine)
+# ---------------------------------------------------------------------------
+
+
+class LatestIndicatorSnapshot(BaseModel):
+    """Scalar values from the most recent data point of each indicator series."""
+
+    sma_20: float | None = None
+    ema_20: float | None = None
+    rsi_14: float | None = None
+    macd_value: float | None = None
+    macd_signal: float | None = None
+    macd_histogram: float | None = None
+    bb_upper: float | None = None
+    bb_middle: float | None = None
+    bb_lower: float | None = None
+
+
+class SentimentSummary(BaseModel):
+    """Aggregated news sentiment for a symbol."""
+
+    score: float | None = None  # relevance-weighted average of ticker_sentiment_score, -1.0 to 1.0
+    label: str | None = None    # most frequent ticker_sentiment_label
+    news_count: int = 0
+
+
+class MarketSnapshotOut(BaseModel):
+    """Full aggregated market snapshot ready for the AI signal engine."""
+
+    id: uuid.UUID
+    symbol: str
+    captured_at: datetime
+    price: float
+    indicators: LatestIndicatorSnapshot
+    sentiment: SentimentSummary

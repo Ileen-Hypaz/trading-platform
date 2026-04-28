@@ -1,7 +1,9 @@
 from app.market_data.schemas import (
     BollingerBandValue,
     IndicatorValue,
+    LatestIndicatorSnapshot,
     MACDValue,
+    MarketSnapshotOut,
     NewsItem,
     NewsResponse,
     OHLCVBar,
@@ -9,15 +11,21 @@ from app.market_data.schemas import (
     Quote,
     SearchResponse,
     SearchResult,
+    SentimentSummary,
     TechnicalIndicators,
+    WatchlistAdd,
+    WatchlistItem,
+    WatchlistListResponse,
 )
 from app.market_data.service import MarketDataService
 
 __all__ = [
     "BollingerBandValue",
     "IndicatorValue",
+    "LatestIndicatorSnapshot",
     "MACDValue",
     "MarketDataService",
+    "MarketSnapshotOut",
     "NewsItem",
     "NewsResponse",
     "OHLCVBar",
@@ -25,5 +33,9 @@ __all__ = [
     "Quote",
     "SearchResponse",
     "SearchResult",
+    "SentimentSummary",
     "TechnicalIndicators",
+    "WatchlistAdd",
+    "WatchlistItem",
+    "WatchlistListResponse",
 ]
