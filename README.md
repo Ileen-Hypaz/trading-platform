@@ -15,6 +15,18 @@ FastAPI backend for an AI-powered trading platform. Provides REST APIs for trade
 - **Packaging**: uv
 - **Deployment**: Google Cloud Run via Cloud Build
 
+## Installation & Setup
+
+```bash
+cp .env.example .env
+# Edit .env with your local values
+
+uv sync
+uv run uvicorn app.main:app --reload
+```
+
+The API will be available at `http://localhost:8080`. The health endpoint is at `GET /health`.
+
 ## Environment Variables
 
 Copy `.env.example` to `.env` and fill in real values before running locally. All variables are documented in `.env.example`. Required variables:
@@ -27,19 +39,9 @@ Copy `.env.example` to `.env` and fill in real values before running locally. Al
 
 See `.env.example` for the full list including optional market data and brokerage keys.
 
-## Local Development
+## Running the Project
 
-```bash
-cp .env.example .env
-# Edit .env with your local values
-
-uv sync
-uv run uvicorn app.main:app --reload
-```
-
-The API will be available at `http://localhost:8080`. The health endpoint is at `GET /health`.
-
-## Database Migrations
+### Database Migrations
 
 ```bash
 # Apply all pending migrations
@@ -54,7 +56,7 @@ uv run alembic downgrade -1
 
 Alembic reads `DATABASE_URL` from the environment and converts the asyncpg URL to a synchronous psycopg2 URL automatically.
 
-## Docker
+### Docker
 
 ```bash
 # Build the image
