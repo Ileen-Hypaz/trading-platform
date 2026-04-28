@@ -8,6 +8,23 @@ The system prompt is cached via Anthropic's prompt-caching beta: the first call
 within a cache window writes the prompt tokens; subsequent calls within that
 window read them from cache, dramatically reducing input token costs when
 generating signals for multiple symbols in the same session.
+
+Retry and resilience
+--------------------
+Transient Anthropic errors (rate limit, timeout, connection failure, 500s) are
+retried with exponential backoff using :func:`app.utils.retry.retry_sync`
+inside the thread-pool worker.  Each failure mode is also logged as a distinct
+structured entry so Cloud Run operators can differentiate:
+
+  * ``reason=rate_limit``    — 429 from Anthropic API.
+  * ``reason=timeout``       — Request timed out before completion.
+  * ``reason=api_error``     — Other non-retryable Anthropic API error.
+  * ``reason=parse_error``   — Claude returned a non-null stop but ``parsed``
+                               was ``None`` (grammar-constrained output failed).
+
+When signal generation fails for a symbol the exception is re-raised so the
+caller (``POST /signals/generate`` route or ``AutoTradingService._process_symbol``)
+can skip that symbol gracefully and continue with the rest of the pipeline.
 """
 
 from __future__ import annotations
@@ -28,6 +45,7 @@ from app.config import get_settings
 from app.db.models.ai_signal import AISignal
 from app.db.models.enums import SignalAction
 from app.market_data.schemas import MarketSnapshotOut
+from app.utils.retry import retry_sync
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +266,16 @@ class AISignalEngine:
 
     A single engine instance should be shared across requests (see
     :func:`get_engine`).  The ``Anthropic`` client is thread-safe.
+
+    Retry behaviour
+    ---------------
+    Transient Anthropic errors (rate limit, timeout, connection error, 5xx) are
+    retried inside the thread-pool worker up to ``RETRY_MAX_ATTEMPTS`` times
+    with exponential backoff.  Each retry emits a structured WARNING log entry.
+
+    After all retries are exhausted, :meth:`generate_signal` logs a structured
+    ERROR entry that distinguishes the failure reason and re-raises so the
+    caller can skip this symbol without crashing the pipeline.
     """
 
     def __init__(self, api_key: str) -> None:
@@ -262,10 +290,53 @@ class AISignalEngine:
     ) -> AISignal:
         """Generate a signal for *snapshot*, persist it, and return the ORM row.
 
-        Raises :class:`anthropic.APIError` or its subclasses on API failures.
-        The caller is responsible for catching and surfacing errors.
+        Logs a structured entry for each Anthropic failure mode and re-raises
+        so the caller can skip this symbol gracefully:
+          - anthropic.RateLimitError  → reason=rate_limit
+          - anthropic.APITimeoutError → reason=timeout
+          - ValueError (parse=None)   → reason=parse_error
+          - other anthropic.APIError  → reason=api_error
+
+        When the snapshot was built from stale market data a WARNING is emitted
+        before the Claude call so operators can correlate data quality with
+        signal quality.
         """
-        parsed, usage_info = await asyncio.to_thread(self._call_claude, snapshot)
+        if snapshot.is_stale:
+            logger.warning(
+                "Signal generation using stale market data | symbol=%s",
+                snapshot.symbol,
+            )
+
+        try:
+            parsed, usage_info = await asyncio.to_thread(self._call_claude, snapshot)
+        except anthropic.RateLimitError as exc:
+            logger.error(
+                "Signal skipped | symbol=%s reason=rate_limit error=%s",
+                snapshot.symbol,
+                exc,
+            )
+            raise
+        except anthropic.APITimeoutError as exc:
+            logger.error(
+                "Signal skipped | symbol=%s reason=timeout error=%s",
+                snapshot.symbol,
+                exc,
+            )
+            raise
+        except ValueError as exc:
+            logger.error(
+                "Signal skipped | symbol=%s reason=parse_error error=%s",
+                snapshot.symbol,
+                exc,
+            )
+            raise
+        except anthropic.APIError as exc:
+            logger.error(
+                "Signal skipped | symbol=%s reason=api_error error=%s",
+                snapshot.symbol,
+                exc,
+            )
+            raise
 
         self._log_cache_usage(snapshot.symbol, usage_info)
 
@@ -325,50 +396,64 @@ class AISignalEngine:
     def _call_claude(
         self, snapshot: MarketSnapshotOut
     ) -> tuple[SignalSchema, dict[str, Any]]:
-        """Synchronous Anthropic API call — safe to run via asyncio.to_thread.
+        """Synchronous Anthropic API call with retry — safe to run via asyncio.to_thread.
+
+        Transient errors (rate limit, timeout, connection failure, 5xx) are
+        retried with exponential backoff.  Non-transient errors (bad request,
+        auth) and parse failures propagate immediately.
 
         Returns the parsed :class:`SignalSchema` and a dict of cache-usage
         fields extracted from the response ``usage`` object.
         """
+        settings = get_settings()
         user_message = _build_user_message(snapshot)
 
-        response = self._client.messages.parse(
-            model=CLAUDE_MODEL,
-            max_tokens=512,
-            # System prompt with cache_control so repeated calls within a
-            # cache window skip re-tokenising the large prompt.
-            system=[
-                {
-                    "type": "text",
-                    "text": SYSTEM_PROMPT,
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ],
-            messages=[{"role": "user", "content": user_message}],
-            response_format=SignalSchema,
-            # Enable prompt-caching beta so cache_control blocks are honoured.
-            betas=["prompt-caching-2024-07-31"],
-        )
-
-        parsed = response.parsed
-        if parsed is None:
-            raise ValueError(
-                f"Claude returned no structured output for {snapshot.symbol}; "
-                f"stop_reason={response.stop_reason}"
+        def _once() -> tuple[SignalSchema, dict[str, Any]]:
+            response = self._client.messages.parse(
+                model=CLAUDE_MODEL,
+                max_tokens=512,
+                # System prompt with cache_control so repeated calls within a
+                # cache window skip re-tokenising the large prompt.
+                system=[
+                    {
+                        "type": "text",
+                        "text": SYSTEM_PROMPT,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ],
+                messages=[{"role": "user", "content": user_message}],
+                response_format=SignalSchema,
+                # Enable prompt-caching beta so cache_control blocks are honoured.
+                betas=["prompt-caching-2024-07-31"],
             )
 
-        usage = response.usage
-        usage_info: dict[str, Any] = {
-            "input_tokens": getattr(usage, "input_tokens", 0),
-            "output_tokens": getattr(usage, "output_tokens", 0),
-            "cache_creation_input_tokens": getattr(
-                usage, "cache_creation_input_tokens", 0
-            ),
-            "cache_read_input_tokens": getattr(
-                usage, "cache_read_input_tokens", 0
-            ),
-        }
-        return parsed, usage_info
+            parsed = response.parsed
+            if parsed is None:
+                raise ValueError(
+                    f"Claude returned no structured output for {snapshot.symbol}; "
+                    f"stop_reason={response.stop_reason}"
+                )
+
+            usage = response.usage
+            usage_info: dict[str, Any] = {
+                "input_tokens": getattr(usage, "input_tokens", 0),
+                "output_tokens": getattr(usage, "output_tokens", 0),
+                "cache_creation_input_tokens": getattr(
+                    usage, "cache_creation_input_tokens", 0
+                ),
+                "cache_read_input_tokens": getattr(
+                    usage, "cache_read_input_tokens", 0
+                ),
+            }
+            return parsed, usage_info
+
+        return retry_sync(
+            _once,
+            max_attempts=settings.RETRY_MAX_ATTEMPTS,
+            base_delay=settings.RETRY_BASE_DELAY_S,
+            max_delay=settings.RETRY_MAX_DELAY_S,
+            label=f"anthropic.signal.{snapshot.symbol}",
+        )
 
     # ------------------------------------------------------------------
     # Private helpers

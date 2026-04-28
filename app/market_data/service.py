@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 _INTRADAY_INTERVALS = frozenset({"1min", "5min", "15min", "30min", "60min"})
 _MAX_INDICATOR_POINTS = 30
 
+# Private sentinel key injected by Alpha Vantage / Finnhub clients when
+# returning data from the stale-backup cache.  Service methods must check for
+# this key and propagate it to the ``is_stale`` field of response schemas.
+_STALE_FLAG = "_stale"
+
 
 async def _safe_fetch(label: str, coro: Awaitable[dict[str, Any]]) -> dict[str, Any]:
     """Await *coro*, returning an empty dict and logging a warning on any failure."""
@@ -67,6 +72,14 @@ class MarketDataService:
     Instantiate per-request via FastAPI dependency injection; each client
     internally handles Redis caching so repeated calls within the TTL window
     never reach the external APIs.
+
+    Staleness propagation
+    ---------------------
+    When a client returns data from its stale-backup cache (due to an upstream
+    outage), it injects ``_stale: True`` into the returned dict (Alpha Vantage)
+    or returns a ``(data, is_stale)`` tuple (Finnhub).  Each service method
+    checks for this flag and sets ``is_stale=True`` on the outgoing Pydantic
+    model so callers and API consumers can surface the degraded state.
     """
 
     def __init__(self, redis: aioredis.Redis) -> None:  # type: ignore[type-arg]
@@ -79,6 +92,7 @@ class MarketDataService:
 
     async def search(self, query: str) -> SearchResponse:
         raw = await self._av.search(query)
+        is_stale = bool(raw.get(_STALE_FLAG, False))
         matches: list[dict[str, Any]] = raw.get("bestMatches", [])
         results = [
             SearchResult(
@@ -90,7 +104,7 @@ class MarketDataService:
             )
             for m in matches
         ]
-        return SearchResponse(results=results)
+        return SearchResponse(results=results, is_stale=is_stale)
 
     # ------------------------------------------------------------------
     # Real-time quote
@@ -98,6 +112,7 @@ class MarketDataService:
 
     async def get_quote(self, symbol: str) -> Quote:
         raw = await self._av.get_quote(symbol)
+        is_stale = bool(raw.get(_STALE_FLAG, False))
         gq: dict[str, Any] = raw.get("Global Quote", {})
         raw_pct: str = gq.get("10. change percent", "0%")
         change_pct = float(raw_pct.rstrip("%")) if raw_pct else 0.0
@@ -112,6 +127,7 @@ class MarketDataService:
             change_percent=change_pct,
             volume=int(gq.get("06. volume", 0)),
             latest_trading_day=gq.get("07. latest trading day", ""),
+            is_stale=is_stale,
         )
 
     # ------------------------------------------------------------------
@@ -132,6 +148,7 @@ class MarketDataService:
             raw = await self._av.get_daily(symbol, outputsize)
             ts_key = "Time Series (Daily)"
 
+        is_stale = bool(raw.get(_STALE_FLAG, False))
         series: dict[str, Any] = raw.get(ts_key, {})
         bars = [
             OHLCVBar(
@@ -146,7 +163,9 @@ class MarketDataService:
         ]
         # Sort ascending so the oldest bar is leftmost in charts.
         bars.sort(key=lambda b: b.timestamp)
-        return OHLCVResponse(symbol=symbol.upper(), interval=interval, bars=bars)
+        return OHLCVResponse(
+            symbol=symbol.upper(), interval=interval, bars=bars, is_stale=is_stale
+        )
 
     # ------------------------------------------------------------------
     # Technical indicators
@@ -161,6 +180,12 @@ class MarketDataService:
             _safe_fetch("rsi", self._av.get_rsi(symbol)),
             _safe_fetch("macd", self._av.get_macd(symbol)),
             _safe_fetch("bbands", self._av.get_bbands(symbol)),
+        )
+
+        # Propagate staleness from any constituent indicator fetch.
+        any_stale = any(
+            raw.get(_STALE_FLAG, False)
+            for raw in (sma_raw, ema_raw, rsi_raw, macd_raw, bb_raw)
         )
 
         def _simple(raw: dict[str, Any], ts_key: str, val_key: str) -> list[IndicatorValue]:
@@ -207,6 +232,7 @@ class MarketDataService:
             rsi_14=_simple(rsi_raw, "Technical Analysis: RSI", "RSI"),
             macd=_macd(macd_raw),
             bbands=_bbands(bb_raw),
+            is_stale=any_stale,
         )
 
     # ------------------------------------------------------------------
@@ -217,12 +243,13 @@ class MarketDataService:
         # Attempt Alpha Vantage NEWS_SENTIMENT first.
         try:
             raw = await self._av.get_news(symbol)
+            is_stale = bool(raw.get(_STALE_FLAG, False))
             feeds: list[dict[str, Any]] = raw.get("feed", [])
             items = [
                 self._build_news_item(symbol, item)
                 for item in feeds[:20]
             ]
-            return NewsResponse(symbol=symbol.upper(), items=items)
+            return NewsResponse(symbol=symbol.upper(), items=items, is_stale=is_stale)
         except Exception as exc:
             logger.warning(
                 "Alpha Vantage news unavailable for %s (%s); falling back to Finnhub",
@@ -232,7 +259,7 @@ class MarketDataService:
 
         # Finnhub fallback — no sentiment scores available from this source.
         try:
-            fh_items = await self._fh.get_news(symbol)
+            fh_items, fh_is_stale = await self._fh.get_news(symbol)
             items = [
                 NewsItem(
                     headline=item.get("headline", ""),
@@ -245,7 +272,7 @@ class MarketDataService:
                 )
                 for item in fh_items[:20]
             ]
-            return NewsResponse(symbol=symbol.upper(), items=items)
+            return NewsResponse(symbol=symbol.upper(), items=items, is_stale=fh_is_stale)
         except Exception as exc:
             logger.error("Finnhub news also failed for %s: %s", symbol, exc)
             return NewsResponse(symbol=symbol.upper(), items=[])
@@ -266,6 +293,10 @@ class MarketDataService:
         to a simple mean when relevance scores are unavailable).  The result is
         written to the ``market_snapshots`` table so that the AI engine can
         replay historical context and avoid re-fetching on every signal run.
+
+        When any data source falls back to stale cache, ``is_stale`` is set to
+        ``True`` on the returned snapshot so callers can log or surface the
+        degraded data quality.
         """
         sym = symbol.upper()
 
@@ -274,6 +305,8 @@ class MarketDataService:
             self.get_indicators(sym),
             self.get_news(sym),
         )
+
+        snapshot_is_stale = quote.is_stale or indicators.is_stale or news_resp.is_stale
 
         # Extract the most recent scalar value from each indicator series.
         sma_20 = indicators.sma_20[-1].value if indicators.sma_20 else None
@@ -324,6 +357,12 @@ class MarketDataService:
         await db.commit()
         await db.refresh(snapshot)
 
+        if snapshot_is_stale:
+            logger.warning(
+                "Market snapshot built from stale cache data | symbol=%s",
+                sym,
+            )
+
         return MarketSnapshotOut(
             id=snapshot.id,
             symbol=sym,
@@ -345,6 +384,7 @@ class MarketDataService:
                 label=agg_label,
                 news_count=len(news_resp.items),
             ),
+            is_stale=snapshot_is_stale,
         )
 
     # ------------------------------------------------------------------
