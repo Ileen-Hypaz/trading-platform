@@ -44,6 +44,7 @@ from app.db.models.watchlist import Watchlist
 from app.guardrails.engine import RULE_DAILY_LOSS_CAP, RULE_MAX_RISK_PER_TRADE, GuardrailEngine
 from app.guardrails.schemas import PortfolioState, PositionSnapshot, TradeProposal
 from app.market_data.service import MarketDataService
+from app.utils.correlation import set_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,12 @@ class AutoTradingService:
         captured and reflected in the activity log / result counters.
         """
         run_id = uuid.uuid4()
+
+        # Adopt run_id as the correlation ID for this scheduler invocation so
+        # every log entry in the pipeline carries the same trace identifier that
+        # is also stored in auto_trade_logs.run_id — enabling operators to join
+        # Cloud Run logs with database records for a given run.
+        set_correlation_id(str(run_id))
 
         # Guard 1: Redis daily-loss pause flag
         if await self._is_paused():

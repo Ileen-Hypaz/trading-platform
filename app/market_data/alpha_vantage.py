@@ -133,6 +133,15 @@ class AlphaVantageClient:
         if (hit := await self._get_cached(key)) is not None:
             return hit
 
+        # Cache miss — record before the external API call so that operators can
+        # correlate cache miss rate with API quota consumption in Cloud Run logs.
+        logger.info(
+            "Cache miss | source=alpha_vantage cache_key=%s function=%s symbol=%s",
+            key,
+            params.get("function", "unknown"),
+            params.get("symbol") or params.get("keywords") or "?",
+        )
+
         stale_key = f"{key}:stale"
 
         try:

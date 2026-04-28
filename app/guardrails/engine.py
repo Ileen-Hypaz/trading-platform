@@ -374,9 +374,11 @@ class GuardrailEngine:
             extra=extra,
         )
         self._db.add(log_entry)
+        symbol = extra.get("symbol", "?") if extra else "?"
         logger.warning(
-            "Guardrail triggered: rule=%s portfolio_id=%s reason=%s",
+            "Guardrail triggered | rule=%s symbol=%s portfolio_id=%s reason=%s",
             rule_name,
+            symbol,
             portfolio_id,
             reason,
         )

@@ -82,6 +82,12 @@ class FinnhubClient:
         if (hit := await self._get_cached(key)) is not None:
             return hit, False
 
+        logger.info(
+            "Cache miss | source=finnhub cache_key=%s symbol=%s",
+            key,
+            symbol.upper(),
+        )
+
         today = date.today()
         from_date = (today - timedelta(days=_NEWS_LOOKBACK_DAYS)).isoformat()
         to_date = today.isoformat()
