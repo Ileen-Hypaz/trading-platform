@@ -7,6 +7,10 @@ from sqlalchemy import engine_from_config, pool
 
 from app.db.base import Base
 
+# Import all models so they register themselves with Base.metadata before
+# autogenerate inspects it.  Do NOT remove these imports.
+import app.db.models  # noqa: F401
+
 config = context.config
 
 if config.config_file_name is not None:
