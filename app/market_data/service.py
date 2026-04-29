@@ -137,9 +137,25 @@ class MarketDataService:
     async def get_history(
         self, symbol: str, interval: str, outputsize: str
     ) -> OHLCVResponse:
+        actual_interval = interval
         if interval in _INTRADAY_INTERVALS:
-            raw = await self._av.get_intraday(symbol, interval, outputsize)
-            ts_key = f"Time Series ({interval})"
+            try:
+                raw = await self._av.get_intraday(symbol, interval, outputsize)
+                ts_key = f"Time Series ({interval})"
+            except Exception as exc:
+                # TIME_SERIES_INTRADAY is a premium Alpha Vantage endpoint; on a
+                # free API key it returns a rate-limit / premium error.  Fall back
+                # to daily bars so the chart still renders rather than returning 503.
+                logger.warning(
+                    "Intraday history unavailable for %s interval=%s (%s); "
+                    "falling back to daily bars",
+                    symbol,
+                    interval,
+                    exc,
+                )
+                raw = await self._av.get_daily(symbol, outputsize)
+                ts_key = "Time Series (Daily)"
+                actual_interval = "daily"
         elif interval == "weekly":
             raw = await self._av.get_weekly(symbol)
             ts_key = "Weekly Time Series"
@@ -164,7 +180,7 @@ class MarketDataService:
         # Sort ascending so the oldest bar is leftmost in charts.
         bars.sort(key=lambda b: b.timestamp)
         return OHLCVResponse(
-            symbol=symbol.upper(), interval=interval, bars=bars, is_stale=is_stale
+            symbol=symbol.upper(), interval=actual_interval, bars=bars, is_stale=is_stale
         )
 
     # ------------------------------------------------------------------

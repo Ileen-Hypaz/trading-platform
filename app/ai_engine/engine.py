@@ -422,7 +422,10 @@ class AISignalEngine:
                     }
                 ],
                 messages=[{"role": "user", "content": user_message}],
-                response_format=SignalSchema,
+                # Use tool-based structured output (compatible with all SDK versions
+                # that have messages.parse(); avoids the newer response_format kwarg
+                # which was added in a later SDK release).
+                tools=[SignalSchema],
                 # Enable prompt-caching beta so cache_control blocks are honoured.
                 betas=["prompt-caching-2024-07-31"],
             )
