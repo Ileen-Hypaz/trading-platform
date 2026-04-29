@@ -36,6 +36,7 @@ from app.ai_engine.schemas import (
     LatestSignalsResponse,
     SignalOut,
 )
+from app.api.deps.auth import require_api_key
 from app.cache.client import get_redis
 from app.db.base import get_db
 from app.db.models.position import Position
@@ -59,7 +60,7 @@ def _get_market_service(
 
 
 # ---------------------------------------------------------------------------
-# POST /signals/generate — on-demand signal generation
+# POST /signals/generate — on-demand signal generation (mutation — requires API key)
 # ---------------------------------------------------------------------------
 
 
@@ -68,6 +69,7 @@ def _get_market_service(
     response_model=GenerateSignalResponse,
     status_code=status.HTTP_200_OK,
     summary="Generate trading signals for one or more symbols",
+    dependencies=[Depends(require_api_key)],
 )
 async def generate_signals(
     body: GenerateSignalRequest,
@@ -80,7 +82,7 @@ async def generate_signals(
     For each symbol:
     1. A fresh market snapshot is fetched (quote + indicators + news sentiment).
     2. The snapshot is fed to the AI Signal Engine which calls Claude via
-       ``client.messages.parse()`` with grammar-constrained structured outputs.
+       ``client.messages.create()`` with grammar-constrained tool-use outputs.
     3. The resulting BUY/SELL/HOLD signal, confidence, and rationale are
        persisted to the ``ai_signals`` table.
 

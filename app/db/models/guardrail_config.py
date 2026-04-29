@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import Boolean, DateTime, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
@@ -16,7 +17,7 @@ class GuardrailConfig(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     rule_name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    value: Mapped[float] = mapped_column(Numeric(18, 6), nullable=False)
+    value: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

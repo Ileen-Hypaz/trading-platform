@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, func
 from sqlalchemy.dialects.postgresql import UUID
@@ -24,9 +25,9 @@ class Position(Base):
         index=True,
     )
     symbol: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
-    qty: Mapped[float] = mapped_column(Numeric(18, 6), nullable=False)
-    avg_cost: Mapped[float] = mapped_column(Numeric(18, 4), nullable=False)
-    current_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    qty: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    avg_cost: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    current_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     opened_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

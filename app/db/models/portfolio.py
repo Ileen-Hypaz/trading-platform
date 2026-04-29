@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import DateTime, Numeric, String, func
 from sqlalchemy.dialects.postgresql import UUID
@@ -15,11 +16,11 @@ class Portfolio(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     name: Mapped[str] = mapped_column(String(100), nullable=False, default="Default Portfolio")
-    cash_balance: Mapped[float] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0.0
+    cash_balance: Mapped[Decimal] = mapped_column(
+        Numeric(18, 4), nullable=False, default=Decimal("0.0000")
     )
-    initial_balance: Mapped[float] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0.0
+    initial_balance: Mapped[Decimal] = mapped_column(
+        Numeric(18, 4), nullable=False, default=Decimal("0.0000")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

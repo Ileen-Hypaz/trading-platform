@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps.auth import require_api_key
 from app.db.base import get_db
 from app.db.models.watchlist import Watchlist
 from app.market_data.schemas import WatchlistAdd, WatchlistItem, WatchlistListResponse
@@ -35,11 +36,16 @@ async def list_watchlist(
 
 
 # ---------------------------------------------------------------------------
-# Add a symbol to the watchlist
+# Add a symbol to the watchlist (mutation — requires API key)
 # ---------------------------------------------------------------------------
 
 
-@watchlist_router.post("", response_model=WatchlistItem, status_code=status.HTTP_201_CREATED)
+@watchlist_router.post(
+    "",
+    response_model=WatchlistItem,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_api_key)],
+)
 async def add_to_watchlist(
     body: WatchlistAdd,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -67,11 +73,15 @@ async def add_to_watchlist(
 
 
 # ---------------------------------------------------------------------------
-# Remove a symbol from the watchlist
+# Remove a symbol from the watchlist (mutation — requires API key)
 # ---------------------------------------------------------------------------
 
 
-@watchlist_router.delete("/{symbol}", status_code=status.HTTP_204_NO_CONTENT)
+@watchlist_router.delete(
+    "/{symbol}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_api_key)],
+)
 async def remove_from_watchlist(
     symbol: str,
     db: Annotated[AsyncSession, Depends(get_db)],
