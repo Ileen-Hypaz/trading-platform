@@ -49,7 +49,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.cache.client import redis_client
+from app.cache import client as _cache_module
 from app.config import get_settings
 from app.db.base import engine
 from app.http import get_http
@@ -91,11 +91,11 @@ async def _check_database() -> dict[str, Any]:
 
 async def _check_redis() -> dict[str, Any]:
     """Issue ``PING`` to the Cloud Memorystore Redis instance and measure latency."""
-    if redis_client is None:
+    if _cache_module.redis_client is None:
         return {"status": "unhealthy", "error": "client_not_initialised"}
     start = time.monotonic()
     try:
-        await redis_client.ping()
+        await _cache_module.redis_client.ping()
         return {
             "status": "healthy",
             "latency_ms": round((time.monotonic() - start) * 1000, 1),
