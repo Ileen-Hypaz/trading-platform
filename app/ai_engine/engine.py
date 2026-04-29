@@ -426,8 +426,6 @@ class AISignalEngine:
                 # that have messages.parse(); avoids the newer response_format kwarg
                 # which was added in a later SDK release).
                 tools=[SignalSchema],
-                # Enable prompt-caching beta so cache_control blocks are honoured.
-                betas=["prompt-caching-2024-07-31"],
             )
 
             parsed = response.parsed
