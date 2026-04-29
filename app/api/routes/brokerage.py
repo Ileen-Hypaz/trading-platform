@@ -97,9 +97,9 @@ async def get_portfolio(
         positions_raw = await broker.get_positions()
 
         positions = [PositionOut(**p) for p in positions_raw]
-        total_market_value = sum(p.market_value for p in positions)
-        total_unrealized_pnl = sum(p.unrealized_pnl for p in positions)
-        cash = balance["cash_balance"]
+        total_market_value = float(sum(p.market_value for p in positions))
+        total_unrealized_pnl = float(sum(p.unrealized_pnl for p in positions))
+        cash = float(balance["cash_balance"])
 
         return PortfolioPositionsResponse(
             portfolio_id=balance["portfolio_id"],
