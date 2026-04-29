@@ -20,9 +20,9 @@ class OrderResponse(BaseModel):
     id: uuid.UUID
     symbol: str
     side: str
-    qty: Decimal
-    price: Decimal
-    total_amount: Decimal
+    qty: float
+    price: float
+    total_amount: float
     status: str
     source: str
     executed_at: datetime | None
@@ -34,12 +34,12 @@ class PositionOut(BaseModel):
 
     id: uuid.UUID
     symbol: str
-    qty: Decimal
-    avg_cost: Decimal
-    current_price: Decimal
-    market_value: Decimal
-    unrealized_pnl: Decimal
-    unrealized_pnl_pct: Decimal
+    qty: float
+    avg_cost: float
+    current_price: float
+    market_value: float
+    unrealized_pnl: float
+    unrealized_pnl_pct: float
 
 
 class PortfolioPositionsResponse(BaseModel):
@@ -47,10 +47,10 @@ class PortfolioPositionsResponse(BaseModel):
 
     portfolio_id: uuid.UUID
     name: str
-    cash_balance: Decimal
-    total_market_value: Decimal
-    total_portfolio_value: Decimal
-    total_unrealized_pnl: Decimal
+    cash_balance: float
+    total_market_value: float
+    total_portfolio_value: float
+    total_unrealized_pnl: float
     positions: list[PositionOut]
 
 
@@ -59,8 +59,8 @@ class BalanceResponse(BaseModel):
 
     portfolio_id: uuid.UUID
     name: str
-    cash_balance: Decimal
-    initial_balance: Decimal
+    cash_balance: float
+    initial_balance: float
 
 
 class TradeOut(BaseModel):
@@ -69,9 +69,9 @@ class TradeOut(BaseModel):
     id: uuid.UUID
     symbol: str
     side: str
-    qty: Decimal
-    price: Decimal
-    total_amount: Decimal
+    qty: float
+    price: float
+    total_amount: float
     status: str
     source: str
     executed_at: datetime | None

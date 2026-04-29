@@ -84,7 +84,7 @@ class RuleConfigOut(BaseModel):
     """Response schema for a single guardrail rule configuration row."""
 
     rule_name: str
-    value: Decimal
+    value: float
     enabled: bool
     description: str | None
     updated_at: datetime

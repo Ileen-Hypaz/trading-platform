@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -50,9 +49,9 @@ class SignalOut(BaseModel):
     id: uuid.UUID
     symbol: str
     action: str  # BUY | SELL | HOLD — returned as plain string for JSON friendliness
-    confidence: Decimal
+    confidence: float
     rationale: str
-    price_at_signal: Decimal
+    price_at_signal: float
     model_id: str
     generated_at: datetime
 
