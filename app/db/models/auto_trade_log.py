@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
@@ -39,8 +40,8 @@ class AutoTradeLog(Base):
     symbol: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
     # BUY | SELL | HOLD stored as plain string — mirrors SignalAction values
     action: Mapped[str] = mapped_column(String(10), nullable=False)
-    qty: Mapped[float | None] = mapped_column(Numeric(18, 6), nullable=True)
-    price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    qty: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     # executed | skipped | blocked — mirrors AutoTradeOutcome values
     outcome: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)

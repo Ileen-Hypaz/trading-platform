@@ -1,35 +1,39 @@
 """AI Signal Engine — Claude Sonnet 4.5 structured-output trading signals.
 
 Each call to :meth:`AISignalEngine.generate_signal` fetches a market snapshot,
-submits it to Claude via ``client.messages.parse()`` with grammar-constrained
-structured outputs, and persists the result to the ``ai_signals`` table.
+submits it to Claude via ``client.messages.create()`` with grammar-constrained
+tool-use outputs, persists the result (with full trace data) to the
+``ai_signals`` table, and returns the refreshed ORM row.
 
 The system prompt is cached via Anthropic's prompt-caching beta: the first call
 within a cache window writes the prompt tokens; subsequent calls within that
 window read them from cache, dramatically reducing input token costs when
 generating signals for multiple symbols in the same session.
 
+Signal traceability
+-------------------
+Every persisted signal row captures:
+  - ``snapshot_id``         UUID of the ``market_snapshots`` row used as input.
+  - ``prompt_version``      SHA-256 prefix of the system prompt (first 12 hex chars).
+  - ``raw_response``        Full Anthropic ``Message`` dict (serialised).
+  - ``parsed_output``       The validated ``SignalSchema`` dict.
+  - ``input_tokens``        Total input tokens billed by Anthropic.
+  - ``output_tokens``       Output tokens billed.
+  - ``cache_creation_tokens`` Tokens written to the prompt cache.
+  - ``cache_read_tokens``   Tokens read from the prompt cache.
+  - ``request_metadata``    Model name, max_tokens, and request timestamp.
+  - ``validation_passed``   True when the tool_use block passed Pydantic validation.
+
 Retry and resilience
 --------------------
-Transient Anthropic errors (rate limit, timeout, connection failure, 500s) are
-retried with exponential backoff using :func:`app.utils.retry.retry_sync`
-inside the thread-pool worker.  Each failure mode is also logged as a distinct
-structured entry so Cloud Run operators can differentiate:
-
-  * ``reason=rate_limit``    — 429 from Anthropic API.
-  * ``reason=timeout``       — Request timed out before completion.
-  * ``reason=api_error``     — Other non-retryable Anthropic API error.
-  * ``reason=parse_error``   — Claude returned a non-null stop but ``parsed``
-                               was ``None`` (grammar-constrained output failed).
-
-When signal generation fails for a symbol the exception is re-raised so the
-caller (``POST /signals/generate`` route or ``AutoTradingService._process_symbol``)
-can skip that symbol gracefully and continue with the rest of the pipeline.
+Transient Anthropic errors (rate limit, timeout, connection failure, 5xx) are
+retried with exponential backoff using :func:`app.utils.retry.retry_sync`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -189,6 +193,10 @@ Never fabricate values. If a field is null, say so in the rationale and factor
 it into confidence reduction. Ground every claim in the numbers supplied.\
 """
 
+# SHA-256 prefix of the system prompt — changes only when the prompt body changes.
+# Stored with each signal row to enable version-to-quality correlation analysis.
+PROMPT_VERSION = hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:12]
+
 
 # ---------------------------------------------------------------------------
 # Helper — format snapshot as a structured user message
@@ -209,7 +217,6 @@ def _build_user_message(snapshot: MarketSnapshotOut) -> str:
 
     price = snapshot.price
 
-    # Compute percentage distance from moving averages when available.
     sma_pct = (
         f"{((price - ind.sma_20) / ind.sma_20) * 100:+.2f}%"
         if ind.sma_20
@@ -221,7 +228,6 @@ def _build_user_message(snapshot: MarketSnapshotOut) -> str:
         else "n/a"
     )
 
-    # Bollinger band width and price position as % of band range.
     bb_position_str = "n/a"
     if ind.bb_upper is not None and ind.bb_lower is not None and ind.bb_upper != ind.bb_lower:
         band_range = ind.bb_upper - ind.bb_lower
@@ -266,16 +272,6 @@ class AISignalEngine:
 
     A single engine instance should be shared across requests (see
     :func:`get_engine`).  The ``Anthropic`` client is thread-safe.
-
-    Retry behaviour
-    ---------------
-    Transient Anthropic errors (rate limit, timeout, connection error, 5xx) are
-    retried inside the thread-pool worker up to ``RETRY_MAX_ATTEMPTS`` times
-    with exponential backoff.  Each retry emits a structured WARNING log entry.
-
-    After all retries are exhausted, :meth:`generate_signal` logs a structured
-    ERROR entry that distinguishes the failure reason and re-raises so the
-    caller can skip this symbol without crashing the pipeline.
     """
 
     def __init__(self, api_key: str) -> None:
@@ -288,59 +284,39 @@ class AISignalEngine:
     async def generate_signal(
         self, snapshot: MarketSnapshotOut, db: AsyncSession
     ) -> AISignal:
-        """Generate a signal for *snapshot*, persist it, and return the ORM row.
-
-        Logs a structured entry for each Anthropic failure mode and re-raises
-        so the caller can skip this symbol gracefully:
-          - anthropic.RateLimitError  → reason=rate_limit
-          - anthropic.APITimeoutError → reason=timeout
-          - ValueError (parse=None)   → reason=parse_error
-          - other anthropic.APIError  → reason=api_error
-
-        When the snapshot was built from stale market data a WARNING is emitted
-        before the Claude call so operators can correlate data quality with
-        signal quality.
-        """
-        if snapshot.is_stale:
-            logger.warning(
-                "Signal generation using stale market data | symbol=%s",
-                snapshot.symbol,
-            )
-
+        """Generate a signal for *snapshot*, persist it with full trace data, and return the ORM row."""
         try:
-            parsed, usage_info = await asyncio.to_thread(self._call_claude, snapshot)
+            parsed, usage_info, raw_response_dict = await asyncio.to_thread(
+                self._call_claude, snapshot
+            )
         except anthropic.RateLimitError as exc:
             logger.error(
                 "Signal skipped | symbol=%s reason=rate_limit error=%s",
-                snapshot.symbol,
-                exc,
+                snapshot.symbol, exc,
             )
             raise
         except anthropic.APITimeoutError as exc:
             logger.error(
                 "Signal skipped | symbol=%s reason=timeout error=%s",
-                snapshot.symbol,
-                exc,
+                snapshot.symbol, exc,
             )
             raise
         except ValueError as exc:
             logger.error(
                 "Signal skipped | symbol=%s reason=parse_error error=%s",
-                snapshot.symbol,
-                exc,
+                snapshot.symbol, exc,
             )
             raise
         except anthropic.APIError as exc:
             logger.error(
                 "Signal skipped | symbol=%s reason=api_error error=%s",
-                snapshot.symbol,
-                exc,
+                snapshot.symbol, exc,
             )
             raise
 
         self._log_cache_usage(snapshot.symbol, usage_info)
 
-        orm_signal = await self._persist(snapshot, parsed, db)
+        orm_signal = await self._persist(snapshot, parsed, usage_info, raw_response_dict, db)
         return orm_signal
 
     async def get_latest_for_symbol(
@@ -358,16 +334,12 @@ class AISignalEngine:
     async def get_latest_all(
         self, symbols: list[str], db: AsyncSession
     ) -> list[AISignal]:
-        """Return the most-recent signal for each symbol in *symbols*.
-
-        Symbols with no persisted signals are silently omitted from the result.
-        """
+        """Return the most-recent signal for each symbol in *symbols*."""
         if not symbols:
             return []
 
         upper_symbols = [s.upper() for s in symbols]
 
-        # Subquery: find the max generated_at per symbol.
         subq = (
             select(
                 AISignal.symbol,
@@ -395,25 +367,18 @@ class AISignalEngine:
 
     def _call_claude(
         self, snapshot: MarketSnapshotOut
-    ) -> tuple[SignalSchema, dict[str, Any]]:
-        """Synchronous Anthropic API call with retry — safe to run via asyncio.to_thread.
+    ) -> tuple[SignalSchema, dict[str, Any], dict[str, Any]]:
+        """Synchronous Anthropic API call with retry.
 
-        Transient errors (rate limit, timeout, connection failure, 5xx) are
-        retried with exponential backoff.  Non-transient errors (bad request,
-        auth) and parse failures propagate immediately.
-
-        Returns the parsed :class:`SignalSchema` and a dict of cache-usage
-        fields extracted from the response ``usage`` object.
+        Returns a tuple of:
+          - parsed SignalSchema
+          - usage_info dict (token counts)
+          - raw_response_dict (serialised Anthropic Message)
         """
         settings = get_settings()
         user_message = _build_user_message(snapshot)
 
-        def _once() -> tuple[SignalSchema, dict[str, Any]]:
-            # Build the tool definition manually from the Pydantic schema.
-            # This avoids messages.parse() altogether so the code is compatible
-            # with any anthropic SDK version that supports tool use — no reliance
-            # on response_format, betas, or Pydantic-model auto-conversion which
-            # were added in later SDK releases.
+        def _once() -> tuple[SignalSchema, dict[str, Any], dict[str, Any]]:
             tool_def: dict[str, Any] = {
                 "name": "generate_signal",
                 "description": (
@@ -425,8 +390,6 @@ class AISignalEngine:
             response = self._client.messages.create(
                 model=CLAUDE_MODEL,
                 max_tokens=512,
-                # System prompt with cache_control so repeated calls within a
-                # cache window skip re-tokenising the large prompt.
                 system=[
                     {
                         "type": "text",
@@ -436,12 +399,9 @@ class AISignalEngine:
                 ],
                 messages=[{"role": "user", "content": user_message}],
                 tools=[tool_def],
-                # Force the model to always call the tool so we always get
-                # a structured JSON response.
                 tool_choice={"type": "any"},
             )
 
-            # Extract the tool_use content block produced by the model.
             tool_use_block = next(
                 (block for block in response.content if block.type == "tool_use"),
                 None,
@@ -452,7 +412,6 @@ class AISignalEngine:
                     f"stop_reason={response.stop_reason}"
                 )
 
-            # Validate the raw dict against SignalSchema.
             parsed = SignalSchema.model_validate(tool_use_block.input)
 
             usage = response.usage
@@ -466,7 +425,30 @@ class AISignalEngine:
                     usage, "cache_read_input_tokens", 0
                 ),
             }
-            return parsed, usage_info
+
+            # Serialise the full response for audit storage.
+            raw_response_dict: dict[str, Any] = {
+                "id": response.id,
+                "type": response.type,
+                "role": response.role,
+                "model": response.model,
+                "stop_reason": response.stop_reason,
+                "stop_sequence": response.stop_sequence,
+                "usage": {
+                    "input_tokens": usage_info["input_tokens"],
+                    "output_tokens": usage_info["output_tokens"],
+                    "cache_creation_input_tokens": usage_info["cache_creation_input_tokens"],
+                    "cache_read_input_tokens": usage_info["cache_read_input_tokens"],
+                },
+                "content": [
+                    {"type": block.type, "id": getattr(block, "id", None),
+                     "name": getattr(block, "name", None),
+                     "input": getattr(block, "input", None)}
+                    for block in response.content
+                ],
+            }
+
+            return parsed, usage_info, raw_response_dict
 
         return retry_sync(
             _once,
@@ -509,9 +491,11 @@ class AISignalEngine:
     async def _persist(
         snapshot: MarketSnapshotOut,
         parsed: SignalSchema,
+        usage_info: dict[str, Any],
+        raw_response_dict: dict[str, Any],
         db: AsyncSession,
     ) -> AISignal:
-        """Write the signal to the database and return the refreshed ORM row."""
+        """Write the signal (with full trace data) to the database."""
         now = datetime.now(tz=UTC)
 
         orm_signal = AISignal(
@@ -523,6 +507,22 @@ class AISignalEngine:
             model_id=CLAUDE_MODEL,
             generated_at=now,
             expires_at=now + timedelta(hours=SIGNAL_TTL_HOURS),
+            # Trace fields
+            snapshot_id=snapshot.id,
+            prompt_version=PROMPT_VERSION,
+            raw_response=raw_response_dict,
+            parsed_output=parsed.model_dump(),
+            input_tokens=usage_info.get("input_tokens"),
+            output_tokens=usage_info.get("output_tokens"),
+            cache_creation_tokens=usage_info.get("cache_creation_input_tokens"),
+            cache_read_tokens=usage_info.get("cache_read_input_tokens"),
+            request_metadata={
+                "model": CLAUDE_MODEL,
+                "max_tokens": 512,
+                "requested_at": now.isoformat(),
+                "prompt_version": PROMPT_VERSION,
+            },
+            validation_passed=True,
         )
         db.add(orm_signal)
         await db.commit()

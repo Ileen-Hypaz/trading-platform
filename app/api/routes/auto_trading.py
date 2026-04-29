@@ -33,6 +33,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai_engine.engine import AISignalEngine, get_engine
+from app.api.deps.auth import require_api_key
 from app.auto_trading.schemas import (
     AutoTradingRunResult,
     AutoTradingStatusResponse,
@@ -63,15 +64,24 @@ def _verify_scheduler_token(
     provides a second, application-level check using a distinct custom header
     (``X-Scheduler-Secret``) so the two tokens never collide.
 
-    When ``SCHEDULER_SECRET`` is empty the check is skipped (development mode).
-    In production ``SCHEDULER_SECRET`` must be set and the header must carry the
-    matching value.  Comparison is constant-time (``hmac.compare_digest``) to
-    prevent timing-oracle attacks.
+    ``SCHEDULER_SECRET`` MUST be non-empty in production — an empty value now
+    hard-rejects all requests rather than bypassing auth.  This prevents
+    accidental exposure of the endpoint when the secret is not configured.
+    Comparison is constant-time (``hmac.compare_digest``) to prevent
+    timing-oracle attacks.
     """
     settings = get_settings()
+
+    # Reject if SCHEDULER_SECRET is not configured — this is a misconfiguration,
+    # not a legitimate development mode.  Callers must supply a real secret.
     if not settings.SCHEDULER_SECRET:
-        # Auth disabled — development / test mode only.
-        return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Server misconfiguration: SCHEDULER_SECRET is not set. "
+                "Configure a non-empty secret before enabling scheduled runs."
+            ),
+        )
 
     if x_scheduler_secret is None:
         raise HTTPException(
@@ -188,7 +198,7 @@ async def get_auto_trading_status(
 
 
 # ---------------------------------------------------------------------------
-# PATCH /auto-trading/toggle
+# PATCH /auto-trading/toggle (mutation — requires API key)
 # ---------------------------------------------------------------------------
 
 
@@ -196,6 +206,7 @@ async def get_auto_trading_status(
     "/toggle",
     response_model=AutoTradingToggleResponse,
     summary="Enable or disable auto-trading",
+    dependencies=[Depends(require_api_key)],
 )
 async def toggle_auto_trading(
     body: AutoTradingToggleRequest,

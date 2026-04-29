@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps.auth import require_api_key
 from app.db.base import get_db
 from app.db.models import GuardrailConfig
 from app.guardrails.schemas import RuleConfigOut, RuleConfigUpdate
@@ -39,7 +40,7 @@ async def list_rules(
 
 
 # ------------------------------------------------------------------
-# Update a single rule
+# Update a single rule (mutation — requires API key)
 # ------------------------------------------------------------------
 
 
@@ -47,6 +48,7 @@ async def list_rules(
     "/rules/{rule_name}",
     response_model=RuleConfigOut,
     summary="Update a guardrail rule value or enabled state",
+    dependencies=[Depends(require_api_key)],
 )
 async def update_rule(
     rule_name: str,

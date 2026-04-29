@@ -14,8 +14,10 @@ Rule names (must match guardrail_configs.rule_name in the DB):
 
 import logging
 import uuid
-from datetime import UTC, datetime, time
+from datetime import datetime, time
+from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +35,10 @@ from app.guardrails.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Eastern Time — used for the daily-trade boundary so the count resets at midnight ET
+# rather than UTC midnight (which may fall mid-trading-day during DST).
+_ET = ZoneInfo("America/New_York")
 
 # Canonical rule name constants — referenced by both the engine and the API layer.
 RULE_MAX_RISK_PER_TRADE = "max_risk_per_trade"
@@ -97,7 +103,7 @@ class GuardrailEngine:
         # --- Rule 1: max_risk_per_trade (BUY only) ---
         rule = rules.get(RULE_MAX_RISK_PER_TRADE)
         if rule and rule.enabled and proposal.side == TradeSide.BUY:
-            threshold = float(rule.value)
+            threshold = Decimal(str(rule.value))
             trade_value = proposal.qty * proposal.price
             risk_pct = trade_value / portfolio.total_portfolio_value
             if risk_pct > threshold:
@@ -105,19 +111,19 @@ class GuardrailEngine:
                     RuleViolation(
                         rule_name=RULE_MAX_RISK_PER_TRADE,
                         reason=(
-                            f"Trade value ${trade_value:,.2f} is {risk_pct:.2%} of portfolio "
-                            f"(${portfolio.total_portfolio_value:,.2f}), exceeding the "
-                            f"{threshold:.2%} maximum risk per trade."
+                            f"Trade value ${trade_value:,.4f} is {float(risk_pct):.2%} of portfolio "
+                            f"(${portfolio.total_portfolio_value:,.4f}), exceeding the "
+                            f"{float(threshold):.2%} maximum risk per trade."
                         ),
-                        threshold=threshold,
-                        actual_value=round(risk_pct, 6),
+                        threshold=float(threshold),
+                        actual_value=float(round(risk_pct, 6)),
                     )
                 )
 
         # --- Rule 2: daily_loss_cap ---
         rule = rules.get(RULE_DAILY_LOSS_CAP)
         if rule and rule.enabled:
-            threshold = float(rule.value)
+            threshold = Decimal(str(rule.value))
             start_val = portfolio.start_of_day_value
             current_val = portfolio.total_portfolio_value
             # Loss is positive when the portfolio shrank since open of day.
@@ -127,14 +133,14 @@ class GuardrailEngine:
                     RuleViolation(
                         rule_name=RULE_DAILY_LOSS_CAP,
                         reason=(
-                            f"Daily portfolio loss of {daily_loss_pct:.2%} has reached or "
-                            f"exceeded the {threshold:.2%} cap "
-                            f"(start-of-day value ${start_val:,.2f}, "
-                            f"current value ${current_val:,.2f}). "
+                            f"Daily portfolio loss of {float(daily_loss_pct):.2%} has reached or "
+                            f"exceeded the {float(threshold):.2%} cap "
+                            f"(start-of-day value ${start_val:,.4f}, "
+                            f"current value ${current_val:,.4f}). "
                             "Auto-trading is paused for the remainder of the day."
                         ),
-                        threshold=threshold,
-                        actual_value=round(daily_loss_pct, 6),
+                        threshold=float(threshold),
+                        actual_value=float(round(daily_loss_pct, 6)),
                     )
                 )
 
@@ -162,16 +168,15 @@ class GuardrailEngine:
         rule = rules.get(RULE_MAX_DAILY_TRADES)
         if rule and rule.enabled:
             threshold = int(rule.value)
-            # Use UTC date consistently regardless of server locale.
-            today_start = datetime.combine(
-                datetime.now(UTC).date(),
-                time.min,
-                tzinfo=UTC,
-            )
+            # Use Eastern Time midnight as the daily boundary so the trade counter
+            # resets at midnight ET (consistent with market-open hours) rather than
+            # UTC midnight which falls during trading hours for US markets.
+            today_et = datetime.now(tz=_ET).date()
+            today_start_et = datetime.combine(today_et, time.min, tzinfo=_ET)
             count_result = await self._db.execute(
                 select(func.count(Trade.id)).where(
                     Trade.portfolio_id == portfolio.portfolio_id,
-                    Trade.created_at >= today_start,
+                    Trade.created_at >= today_start_et,
                 )
             )
             trades_today: int = count_result.scalar_one()
@@ -180,7 +185,7 @@ class GuardrailEngine:
                     RuleViolation(
                         rule_name=RULE_MAX_DAILY_TRADES,
                         reason=(
-                            f"Already executed {trades_today} trade(s) today, "
+                            f"Already executed {trades_today} trade(s) today (ET), "
                             f"which meets the maximum of {threshold} trades per day."
                         ),
                         threshold=float(threshold),
@@ -198,8 +203,8 @@ class GuardrailEngine:
                 extra={
                     "symbol": proposal.symbol,
                     "side": proposal.side.value,
-                    "qty": proposal.qty,
-                    "price": proposal.price,
+                    "qty": float(proposal.qty),
+                    "price": float(proposal.price),
                     "threshold": violation.threshold,
                     "actual_value": violation.actual_value,
                 },
@@ -243,14 +248,14 @@ class GuardrailEngine:
         sl_rule = rules.get(RULE_STOP_LOSS_PCT)
         tp_rule = rules.get(RULE_TAKE_PROFIT_PCT)
 
-        sl_threshold = float(sl_rule.value) if sl_rule and sl_rule.enabled else None
-        tp_threshold = float(tp_rule.value) if tp_rule and tp_rule.enabled else None
+        sl_threshold = Decimal(str(sl_rule.value)) if sl_rule and sl_rule.enabled else None
+        tp_threshold = Decimal(str(tp_rule.value)) if tp_rule and tp_rule.enabled else None
 
         for position in positions:
             avg_cost = position.avg_cost
             current_price = position.current_price
 
-            if avg_cost <= 0 or current_price <= 0:
+            if avg_cost <= Decimal("0") or current_price <= Decimal("0"):
                 continue
 
             pnl_pct = (current_price - avg_cost) / avg_cost  # negative = loss
@@ -265,24 +270,24 @@ class GuardrailEngine:
                     avg_cost=avg_cost,
                     current_price=current_price,
                     trigger_type="stop_loss",
-                    pnl_pct=round(pnl_pct, 6),
+                    pnl_pct=round(float(pnl_pct), 6),
                 )
                 await self._log_violation(
                     rule_name=RULE_STOP_LOSS_PCT,
                     reason=(
                         f"{position.symbol} stop-loss triggered: price ${current_price:.4f} is "
-                        f"{abs(pnl_pct):.2%} below avg cost ${avg_cost:.4f} "
-                        f"(threshold {sl_threshold:.2%})."
+                        f"{abs(float(pnl_pct)):.2%} below avg cost ${avg_cost:.4f} "
+                        f"(threshold {float(sl_threshold):.2%})."
                     ),
                     portfolio_id=portfolio_id,
                     trade_id=None,
                     extra={
                         "symbol": position.symbol,
-                        "qty": position.qty,
-                        "avg_cost": avg_cost,
-                        "current_price": current_price,
-                        "pnl_pct": round(pnl_pct, 6),
-                        "threshold": sl_threshold,
+                        "qty": float(position.qty),
+                        "avg_cost": float(avg_cost),
+                        "current_price": float(current_price),
+                        "pnl_pct": round(float(pnl_pct), 6),
+                        "threshold": float(sl_threshold),
                     },
                 )
 
@@ -295,24 +300,24 @@ class GuardrailEngine:
                     avg_cost=avg_cost,
                     current_price=current_price,
                     trigger_type="take_profit",
-                    pnl_pct=round(pnl_pct, 6),
+                    pnl_pct=round(float(pnl_pct), 6),
                 )
                 await self._log_violation(
                     rule_name=RULE_TAKE_PROFIT_PCT,
                     reason=(
                         f"{position.symbol} take-profit triggered: price ${current_price:.4f} is "
-                        f"{pnl_pct:.2%} above avg cost ${avg_cost:.4f} "
-                        f"(threshold {tp_threshold:.2%})."
+                        f"{float(pnl_pct):.2%} above avg cost ${avg_cost:.4f} "
+                        f"(threshold {float(tp_threshold):.2%})."
                     ),
                     portfolio_id=portfolio_id,
                     trade_id=None,
                     extra={
                         "symbol": position.symbol,
-                        "qty": position.qty,
-                        "avg_cost": avg_cost,
-                        "current_price": current_price,
-                        "pnl_pct": round(pnl_pct, 6),
-                        "threshold": tp_threshold,
+                        "qty": float(position.qty),
+                        "avg_cost": float(avg_cost),
+                        "current_price": float(current_price),
+                        "pnl_pct": round(float(pnl_pct), 6),
+                        "threshold": float(tp_threshold),
                     },
                 )
 
@@ -323,7 +328,7 @@ class GuardrailEngine:
             try:
                 await broker.place_order(
                     symbol=trigger.symbol,
-                    qty=trigger.qty,
+                    qty=float(trigger.qty),
                     side=TradeSide.SELL.value,
                     order_type="market",
                 )
@@ -365,6 +370,8 @@ class GuardrailEngine:
         The calling method is responsible for issuing commit() after all
         violations have been accumulated so they are written atomically.
         """
+        from datetime import UTC
+
         log_entry = GuardrailLog(
             rule_name=rule_name,
             triggered_at=datetime.now(UTC),

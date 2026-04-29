@@ -5,6 +5,7 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps.auth import require_api_key
 from app.brokerage.base import BrokerBase
 from app.brokerage.paper_broker import PaperBroker
 from app.brokerage.real_broker_stub import RealBrokerStub
@@ -31,13 +32,21 @@ def _get_broker(
     redis: Annotated[aioredis.Redis, Depends(get_redis)],  # type: ignore[type-arg]
 ) -> BrokerBase:
     settings = get_settings()
-    if settings.BROKER_TYPE == "paper":
-        return PaperBroker(db=db, redis=redis)
-    return RealBrokerStub()
+    if settings.BROKER_TYPE != "paper":
+        if not settings.ENABLE_REAL_BROKER:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Real broker is not enabled. "
+                    "Set ENABLE_REAL_BROKER=true to activate live order routing."
+                ),
+            )
+        return RealBrokerStub()
+    return PaperBroker(db=db, redis=redis)
 
 
 # ------------------------------------------------------------------
-# Place order
+# Place order (mutation — requires API key)
 # ------------------------------------------------------------------
 
 
@@ -45,6 +54,7 @@ def _get_broker(
     "/orders",
     response_model=OrderResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_api_key)],
 )
 async def place_order(
     body: OrderRequest,
