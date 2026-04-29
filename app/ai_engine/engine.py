@@ -409,7 +409,20 @@ class AISignalEngine:
         user_message = _build_user_message(snapshot)
 
         def _once() -> tuple[SignalSchema, dict[str, Any]]:
-            response = self._client.messages.parse(
+            # Build the tool definition manually from the Pydantic schema.
+            # This avoids messages.parse() altogether so the code is compatible
+            # with any anthropic SDK version that supports tool use — no reliance
+            # on response_format, betas, or Pydantic-model auto-conversion which
+            # were added in later SDK releases.
+            tool_def: dict[str, Any] = {
+                "name": "generate_signal",
+                "description": (
+                    "Generate a structured trading signal from the provided market data."
+                ),
+                "input_schema": SignalSchema.model_json_schema(),
+            }
+
+            response = self._client.messages.create(
                 model=CLAUDE_MODEL,
                 max_tokens=512,
                 # System prompt with cache_control so repeated calls within a
@@ -422,18 +435,25 @@ class AISignalEngine:
                     }
                 ],
                 messages=[{"role": "user", "content": user_message}],
-                # Use tool-based structured output (compatible with all SDK versions
-                # that have messages.parse(); avoids the newer response_format kwarg
-                # which was added in a later SDK release).
-                tools=[SignalSchema],
+                tools=[tool_def],
+                # Force the model to always call the tool so we always get
+                # a structured JSON response.
+                tool_choice={"type": "any"},
             )
 
-            parsed = response.parsed
-            if parsed is None:
+            # Extract the tool_use content block produced by the model.
+            tool_use_block = next(
+                (block for block in response.content if block.type == "tool_use"),
+                None,
+            )
+            if tool_use_block is None:
                 raise ValueError(
                     f"Claude returned no structured output for {snapshot.symbol}; "
                     f"stop_reason={response.stop_reason}"
                 )
+
+            # Validate the raw dict against SignalSchema.
+            parsed = SignalSchema.model_validate(tool_use_block.input)
 
             usage = response.usage
             usage_info: dict[str, Any] = {
